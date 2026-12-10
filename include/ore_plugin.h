@@ -186,8 +186,8 @@ typedef struct OreConfigExtV1 {
     uint32_t struct_size;
     uint32_t _pad;
     uint8_t (*read_ini_str)(
-        const uint8_t *rel_ini_path,
-        size_t rel_ini_len,
+        const uint8_t *ini_path,
+        size_t ini_path_len,
         const uint8_t *section,
         size_t section_len,
         const uint8_t *key,
@@ -196,21 +196,26 @@ typedef struct OreConfigExtV1 {
         size_t out_cap,
         size_t *out_written);
     uint8_t (*read_ini_bool)(
-        const uint8_t *rel_ini_path,
-        size_t rel_ini_len,
+        const uint8_t *ini_path,
+        size_t ini_path_len,
         const uint8_t *section,
         size_t section_len,
         const uint8_t *key,
         size_t key_len,
         uint8_t default_val);
     int64_t (*read_ini_i64)(
-        const uint8_t *rel_ini_path,
-        size_t rel_ini_len,
+        const uint8_t *ini_path,
+        size_t ini_path_len,
         const uint8_t *section,
         size_t section_len,
         const uint8_t *key,
         size_t key_len,
         int64_t default_val);
+    uint8_t (*get_plugin_dir)(
+        const void *addr_in_module,
+        uint8_t *out_buf,
+        size_t out_cap,
+        size_t *out_written);
 } OreConfigExtV1;
 
 #ifdef __cplusplus

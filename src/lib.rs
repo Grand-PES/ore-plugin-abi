@@ -193,10 +193,11 @@ pub struct OreGameExtV1 {
 pub struct OreConfigExtV1 {
     pub struct_size: u32,
     pub _pad: u32,
-    /// Read a string key from an INI file relative to `sider_dir` using Ore's INI parser.
+    /// Read a string key from an INI file using Ore's INI parser. Relative paths resolve strictly
+    /// relative to the plugin DLL's own directory; absolute paths are read directly.
     pub read_ini_str: unsafe extern "C" fn(
-        rel_ini_path: *const u8,
-        rel_ini_len: usize,
+        ini_path: *const u8,
+        ini_path_len: usize,
         section: *const u8,
         section_len: usize,
         key: *const u8,
@@ -207,8 +208,8 @@ pub struct OreConfigExtV1 {
     ) -> u8,
     /// Read a boolean INI key (`1`/`true`/`yes`/`on` vs `0`/`false`/`no`/`off`), returning `0` or `1`.
     pub read_ini_bool: unsafe extern "C" fn(
-        rel_ini_path: *const u8,
-        rel_ini_len: usize,
+        ini_path: *const u8,
+        ini_path_len: usize,
         section: *const u8,
         section_len: usize,
         key: *const u8,
@@ -217,14 +218,23 @@ pub struct OreConfigExtV1 {
     ) -> u8,
     /// Read an integer INI key (`i64`), returning `default_val` when absent or invalid.
     pub read_ini_i64: unsafe extern "C" fn(
-        rel_ini_path: *const u8,
-        rel_ini_len: usize,
+        ini_path: *const u8,
+        ini_path_len: usize,
         section: *const u8,
         section_len: usize,
         key: *const u8,
         key_len: usize,
         default_val: i64,
     ) -> i64,
+    /// Resolve the UTF-8 directory containing a plugin DLL. Pass `addr_in_module = NULL` inside
+    /// `ore_plugin_init` to get the currently initializing plugin's directory, or pass any address
+    /// inside a DLL (`ore_plugin_abi_version as *const c_void`) at any point in its lifetime.
+    pub get_plugin_dir: unsafe extern "C" fn(
+        addr_in_module: *const c_void,
+        out_buf: *mut u8,
+        out_cap: usize,
+        out_written: *mut usize,
+    ) -> u8,
 }
 
 /// Host API table passed by `ore.dll` into `ore_plugin_init`.
@@ -1043,10 +1053,46 @@ pub mod sdk {
     }
 
     impl<'a> ConfigExtRef<'a> {
-        /// Read a UTF-8 string value from a `sider_dir`-relative INI file.
+        /// Resolve the directory of the plugin DLL currently running `ore_plugin_init`.
         #[must_use]
-        pub fn read_ini_str(&self, rel_ini: &str, section: &str, key: &str) -> Option<String> {
-            if rel_ini.is_empty() || section.is_empty() || key.is_empty() {
+        pub fn plugin_dir(&self) -> Option<String> {
+            self.module_dir(0)
+        }
+
+        /// Resolve the containing directory of whichever module owns `addr_in_module`
+        /// (pass `0` inside `ore_plugin_init` to query the active plugin DLL).
+        #[must_use]
+        pub fn module_dir(&self, addr_in_module: u64) -> Option<String> {
+            let ptr = addr_in_module as usize as *const c_void;
+            let mut buf = vec![0u8; 512];
+            let mut written = 0usize;
+            // SAFETY: `buf` is valid writable storage for `buf.len()` bytes; `written` is stack local.
+            let ok = unsafe {
+                (self.table.get_plugin_dir)(ptr, buf.as_mut_ptr(), buf.len(), &mut written)
+            };
+            if ok != 0 {
+                let n = written.min(buf.len());
+                return Some(String::from_utf8_lossy(&buf[..n]).into_owned());
+            }
+            if written > buf.len() && written <= 32768 {
+                buf.resize(written, 0);
+                // SAFETY: resized buffer fits the byte count reported above.
+                let ok2 = unsafe {
+                    (self.table.get_plugin_dir)(ptr, buf.as_mut_ptr(), buf.len(), &mut written)
+                };
+                if ok2 != 0 {
+                    let n = written.min(buf.len());
+                    return Some(String::from_utf8_lossy(&buf[..n]).into_owned());
+                }
+            }
+            None
+        }
+
+        /// Read a UTF-8 string value from a plugin INI file (relative to the plugin DLL directory,
+        /// or an absolute path).
+        #[must_use]
+        pub fn read_ini_str(&self, ini_path: &str, section: &str, key: &str) -> Option<String> {
+            if ini_path.is_empty() || section.is_empty() || key.is_empty() {
                 return None;
             }
             let mut buf = vec![0u8; 512];
@@ -1054,8 +1100,8 @@ pub mod sdk {
             // SAFETY: input string slices and output buffer are valid for the call.
             let ok = unsafe {
                 (self.table.read_ini_str)(
-                    rel_ini.as_ptr(),
-                    rel_ini.len(),
+                    ini_path.as_ptr(),
+                    ini_path.len(),
                     section.as_ptr(),
                     section.len(),
                     key.as_ptr(),
@@ -1074,8 +1120,8 @@ pub mod sdk {
                 // SAFETY: resized buffer fits the byte count reported above.
                 let ok2 = unsafe {
                     (self.table.read_ini_str)(
-                        rel_ini.as_ptr(),
-                        rel_ini.len(),
+                        ini_path.as_ptr(),
+                        ini_path.len(),
                         section.as_ptr(),
                         section.len(),
                         key.as_ptr(),
@@ -1093,23 +1139,24 @@ pub mod sdk {
             None
         }
 
-        /// Read a boolean setting from a `sider_dir`-relative INI file.
+        /// Read a boolean setting from a plugin INI file (relative to the plugin DLL directory, or
+        /// an absolute path).
         #[must_use]
         pub fn read_ini_bool(
             &self,
-            rel_ini: &str,
+            ini_path: &str,
             section: &str,
             key: &str,
             default_val: bool,
         ) -> bool {
-            if rel_ini.is_empty() || section.is_empty() || key.is_empty() {
+            if ini_path.is_empty() || section.is_empty() || key.is_empty() {
                 return default_val;
             }
             // SAFETY: all slices are valid UTF-8 byte buffers for this call.
             unsafe {
                 (self.table.read_ini_bool)(
-                    rel_ini.as_ptr(),
-                    rel_ini.len(),
+                    ini_path.as_ptr(),
+                    ini_path.len(),
                     section.as_ptr(),
                     section.len(),
                     key.as_ptr(),
@@ -1119,23 +1166,24 @@ pub mod sdk {
             }
         }
 
-        /// Read a signed 64-bit integer setting from a `sider_dir`-relative INI file.
+        /// Read a signed 64-bit integer setting from a plugin INI file (relative to the plugin DLL
+        /// directory, or an absolute path).
         #[must_use]
         pub fn read_ini_i64(
             &self,
-            rel_ini: &str,
+            ini_path: &str,
             section: &str,
             key: &str,
             default_val: i64,
         ) -> i64 {
-            if rel_ini.is_empty() || section.is_empty() || key.is_empty() {
+            if ini_path.is_empty() || section.is_empty() || key.is_empty() {
                 return default_val;
             }
             // SAFETY: all slices are valid UTF-8 byte buffers for this call.
             unsafe {
                 (self.table.read_ini_i64)(
-                    rel_ini.as_ptr(),
-                    rel_ini.len(),
+                    ini_path.as_ptr(),
+                    ini_path.len(),
                     section.as_ptr(),
                     section.len(),
                     key.as_ptr(),
@@ -1163,6 +1211,7 @@ pub mod test_support {
         ini: HashMap<(String, String, String), String>,
         livecpk: HashMap<String, String>,
         game_addrs: OreGameAddrs,
+        plugin_dir: Option<String>,
     }
 
     impl MockInner {
@@ -1592,12 +1641,38 @@ pub mod test_support {
         get_addrs: mock_game_get_addrs,
     };
 
+    unsafe extern "C" fn mock_config_get_plugin_dir(
+        _addr_in_module: *const c_void,
+        out_buf: *mut u8,
+        out_cap: usize,
+        out_written: *mut usize,
+    ) -> u8 {
+        with_mock(|m| {
+            let Some(dir) = &m.plugin_dir else {
+                return 0;
+            };
+            let bytes = dir.as_bytes();
+            if !out_written.is_null() {
+                // SAFETY: caller provides writable `out_written`.
+                unsafe { *out_written = bytes.len() };
+            }
+            if !out_buf.is_null() && bytes.len() <= out_cap {
+                // SAFETY: `out_buf` accommodates `bytes.len()`.
+                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, bytes.len()) };
+                1
+            } else {
+                0
+            }
+        })
+    }
+
     static MOCK_CONFIG_EXT: OreConfigExtV1 = OreConfigExtV1 {
         struct_size: std::mem::size_of::<OreConfigExtV1>() as u32,
         _pad: 0,
         read_ini_str: mock_config_read_str,
         read_ini_bool: mock_config_read_bool,
         read_ini_i64: mock_config_read_i64,
+        get_plugin_dir: mock_config_get_plugin_dir,
     };
 
     unsafe extern "C" fn mock_query_extension(
@@ -1708,6 +1783,13 @@ pub mod test_support {
                 {
                     data[off..off + 8].copy_from_slice(&val.to_le_bytes());
                 }
+            });
+        }
+
+        /// Set the plugin DLL directory returned by `"ore.config.v1"` (`get_plugin_dir`).
+        pub fn set_plugin_dir(&mut self, dir: &str) {
+            with_mock(|m| {
+                m.plugin_dir = Some(dir.to_string());
             });
         }
 
@@ -2008,7 +2090,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<OreLivecpkExtV1>(), 24);
         assert_eq!(std::mem::size_of::<OreGameAddrs>(), 64);
         assert_eq!(std::mem::size_of::<OreGameExtV1>(), 16);
-        assert_eq!(std::mem::size_of::<OreConfigExtV1>(), 32);
+        assert_eq!(std::mem::size_of::<OreConfigExtV1>(), 40);
     }
 
     #[test]
@@ -2032,9 +2114,10 @@ mod tests {
         code[0x20..0x24].copy_from_slice(&[0x48, 0x89, 0x77, 0x24]);
         mock.add_region(0x4000, &code);
 
-        mock.set_ini("plugins/test.ini", "test", "enabled", "true");
-        mock.set_ini("plugins/test.ini", "test", "limit", "42");
-        mock.set_ini("plugins/test.ini", "test", "label", "hello");
+        mock.set_plugin_dir(r"D:\Mods\test_plugin");
+        mock.set_ini("test.ini", "test", "enabled", "true");
+        mock.set_ini("test.ini", "test", "limit", "42");
+        mock.set_ini("test.ini", "test", "label", "hello");
         mock.set_livecpk_override("common/test.bin", r"C:\PES2021\livecpk\mod\common\test.bin");
         mock.set_game_addrs(OreGameAddrs {
             struct_size: 0,
@@ -2089,14 +2172,12 @@ mod tests {
         );
 
         let cfg = g.config_v1().expect("config_v1");
-        assert!(cfg.read_ini_bool("plugins/test.ini", "test", "enabled", false));
-        assert!(cfg.read_ini_bool("plugins/test.ini", "test", "missing", true));
+        assert_eq!(cfg.plugin_dir().as_deref(), Some(r"D:\Mods\test_plugin"));
+        assert!(cfg.read_ini_bool("test.ini", "test", "enabled", false));
+        assert!(cfg.read_ini_bool("test.ini", "test", "missing", true));
+        assert_eq!(cfg.read_ini_i64("test.ini", "test", "limit", -1), 42);
         assert_eq!(
-            cfg.read_ini_i64("plugins/test.ini", "test", "limit", -1),
-            42
-        );
-        assert_eq!(
-            cfg.read_ini_str("plugins/test.ini", "test", "label"),
+            cfg.read_ini_str("test.ini", "test", "label"),
             Some("hello".to_string())
         );
 
