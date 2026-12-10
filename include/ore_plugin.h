@@ -69,11 +69,9 @@ typedef void (*OrePluginShutdownFn)(void);
 /* Versioned query_extension tables ("ore.<name>.v1")                        */
 /* ------------------------------------------------------------------------- */
 
-#define ORE_EXT_HOOKS_V1   "ore.hooks.v1"
-#define ORE_EXT_SCAN_V1    "ore.scan.v1"
-#define ORE_EXT_LIVECPK_V1 "ore.livecpk.v1"
-#define ORE_EXT_GAME_V1    "ore.game.v1"
-#define ORE_EXT_CONFIG_V1  "ore.config.v1"
+#define ORE_EXT_HOOKS_V1  "ore.hooks.v1"
+#define ORE_EXT_SCAN_V1   "ore.scan.v1"
+#define ORE_EXT_CONFIG_V1 "ore.config.v1"
 
 #define ORE_MIDHOOK_NONE        0u
 #define ORE_MIDHOOK_SKIP_STOLEN (1u << 0)
@@ -151,36 +149,6 @@ typedef struct OreScanExtV1 {
         size_t len,
         uint64_t *out_addr);
 } OreScanExtV1;
-
-typedef struct OreLivecpkExtV1 {
-    uint32_t struct_size;
-    uint32_t _pad;
-    uint8_t (*resolve_override)(
-        const uint8_t *rel_path,
-        size_t rel_len,
-        uint8_t *out_buf,
-        size_t out_cap,
-        size_t *out_written);
-    uint8_t (*file_exists)(const uint8_t *rel_path, size_t rel_len);
-} OreLivecpkExtV1;
-
-typedef struct OreGameAddrs {
-    uint32_t struct_size;
-    uint32_t _pad;
-    uint64_t mi;
-    uint64_t home_team_info;
-    uint64_t away_team_info;
-    uint64_t ksi;
-    uint64_t uniparam_base;
-    uint64_t uniparam_len;
-    uint64_t epoch;
-} OreGameAddrs;
-
-typedef struct OreGameExtV1 {
-    uint32_t struct_size;
-    uint32_t _pad;
-    uint8_t (*get_addrs)(OreGameAddrs *out);
-} OreGameExtV1;
 
 typedef struct OreConfigExtV1 {
     uint32_t struct_size;

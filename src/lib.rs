@@ -38,12 +38,6 @@ pub const ORE_EXT_HOOKS_V1: &str = "ore.hooks.v1";
 /// Extension name for cursor/uniqueness pattern scanning.
 pub const ORE_EXT_SCAN_V1: &str = "ore.scan.v1";
 
-/// Extension name for LiveCPK virtual path resolution.
-pub const ORE_EXT_LIVECPK_V1: &str = "ore.livecpk.v1";
-
-/// Extension name for runtime game addresses snapshot.
-pub const ORE_EXT_GAME_V1: &str = "ore.game.v1";
-
 /// Extension name for Ore INI configuration queries.
 pub const ORE_EXT_CONFIG_V1: &str = "ore.config.v1";
 
@@ -145,47 +139,6 @@ pub struct OreScanExtV1 {
         len: usize,
         out_addr: *mut u64,
     ) -> u32,
-}
-
-/// `"ore.livecpk.v1"` extension table.
-#[repr(C)]
-pub struct OreLivecpkExtV1 {
-    pub struct_size: u32,
-    pub _pad: u32,
-    /// Resolve a CPK-relative UTF-8 path (without Lua lock) into `out_buf`.
-    pub resolve_override: unsafe extern "C" fn(
-        rel_path: *const u8,
-        rel_len: usize,
-        out_buf: *mut u8,
-        out_cap: usize,
-        out_written: *mut usize,
-    ) -> u8,
-    /// Return `1` if a LiveCPK override currently resolves for `rel_path`, else `0`.
-    pub file_exists: unsafe extern "C" fn(rel_path: *const u8, rel_len: usize) -> u8,
-}
-
-/// Snapshot of runtime game pointers managed by `sider-core`.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct OreGameAddrs {
-    pub struct_size: u32,
-    pub _pad: u32,
-    pub mi: u64,
-    pub home_team_info: u64,
-    pub away_team_info: u64,
-    pub ksi: u64,
-    pub uniparam_base: u64,
-    pub uniparam_len: u64,
-    pub epoch: u64,
-}
-
-/// `"ore.game.v1"` extension table.
-#[repr(C)]
-pub struct OreGameExtV1 {
-    pub struct_size: u32,
-    pub _pad: u32,
-    /// Populate `out` with the current game pointer snapshot. Returns `1` on success.
-    pub get_addrs: unsafe extern "C" fn(out: *mut OreGameAddrs) -> u8,
 }
 
 /// `"ore.config.v1"` extension table.
@@ -677,22 +630,6 @@ pub mod sdk {
                 .map(|table| ScanExtRef { table })
         }
 
-        /// Query the `"ore.livecpk.v1"` extension table if supported by the host.
-        #[must_use]
-        pub fn livecpk_v1(&self) -> Option<LivecpkExtRef<'a>> {
-            // SAFETY: validates non-null pointer and `struct_size >= size_of::<OreLivecpkExtV1>()`.
-            unsafe { self.query_typed_ext::<OreLivecpkExtV1>(ORE_EXT_LIVECPK_V1) }
-                .map(|table| LivecpkExtRef { table })
-        }
-
-        /// Query the `"ore.game.v1"` extension table if supported by the host.
-        #[must_use]
-        pub fn game_v1(&self) -> Option<GameExtRef<'a>> {
-            // SAFETY: validates non-null pointer and `struct_size >= size_of::<OreGameExtV1>()`.
-            unsafe { self.query_typed_ext::<OreGameExtV1>(ORE_EXT_GAME_V1) }
-                .map(|table| GameExtRef { table })
-        }
-
         /// Query the `"ore.config.v1"` extension table if supported by the host.
         #[must_use]
         pub fn config_v1(&self) -> Option<ConfigExtRef<'a>> {
@@ -966,86 +903,6 @@ pub mod sdk {
         }
     }
 
-    /// Safe wrapper around `"ore.livecpk.v1"` ([`OreLivecpkExtV1`]).
-    #[derive(Clone, Copy)]
-    pub struct LivecpkExtRef<'a> {
-        table: &'a OreLivecpkExtV1,
-    }
-
-    impl<'a> LivecpkExtRef<'a> {
-        /// Resolve a CPK-relative UTF-8 path to its overriding on-disk file path.
-        #[must_use]
-        pub fn resolve_override(&self, rel_path: &str) -> Option<String> {
-            if rel_path.is_empty() {
-                return None;
-            }
-            let mut buf = vec![0u8; 512];
-            let mut written = 0usize;
-            // SAFETY: `rel_path` and `buf` are valid byte buffers; `written` is a stack local.
-            let ok = unsafe {
-                (self.table.resolve_override)(
-                    rel_path.as_ptr(),
-                    rel_path.len(),
-                    buf.as_mut_ptr(),
-                    buf.len(),
-                    &mut written,
-                )
-            };
-            if ok != 0 {
-                let n = written.min(buf.len());
-                return Some(String::from_utf8_lossy(&buf[..n]).into_owned());
-            }
-            if written > buf.len() && written <= 32768 {
-                buf.resize(written, 0);
-                // SAFETY: resized buffer fits the required `written` bytes reported above.
-                let ok2 = unsafe {
-                    (self.table.resolve_override)(
-                        rel_path.as_ptr(),
-                        rel_path.len(),
-                        buf.as_mut_ptr(),
-                        buf.len(),
-                        &mut written,
-                    )
-                };
-                if ok2 != 0 {
-                    let n = written.min(buf.len());
-                    return Some(String::from_utf8_lossy(&buf[..n]).into_owned());
-                }
-            }
-            None
-        }
-
-        /// Check whether LiveCPK resolves an override for `rel_path`.
-        #[must_use]
-        pub fn file_exists(&self, rel_path: &str) -> bool {
-            if rel_path.is_empty() {
-                return false;
-            }
-            // SAFETY: `rel_path` is a valid UTF-8 slice for the duration of the call.
-            unsafe { (self.table.file_exists)(rel_path.as_ptr(), rel_path.len()) != 0 }
-        }
-    }
-
-    /// Safe wrapper around `"ore.game.v1"` ([`OreGameExtV1`]).
-    #[derive(Clone, Copy)]
-    pub struct GameExtRef<'a> {
-        table: &'a OreGameExtV1,
-    }
-
-    impl<'a> GameExtRef<'a> {
-        /// Fetch the current snapshot of Ore-managed game addresses.
-        #[must_use]
-        pub fn get_addrs(&self) -> Option<OreGameAddrs> {
-            let mut out = OreGameAddrs {
-                struct_size: std::mem::size_of::<OreGameAddrs>() as u32,
-                ..OreGameAddrs::default()
-            };
-            // SAFETY: `out` is properly aligned and initialized with `struct_size`.
-            let ok = unsafe { (self.table.get_addrs)(&mut out) };
-            (ok != 0).then_some(out)
-        }
-    }
-
     /// Safe wrapper around `"ore.config.v1"` ([`OreConfigExtV1`]).
     #[derive(Clone, Copy)]
     pub struct ConfigExtRef<'a> {
@@ -1209,8 +1066,6 @@ pub mod test_support {
         regions: Vec<(u64, Vec<u8>)>,
         logs: Vec<(OreLogLevel, String)>,
         ini: HashMap<(String, String, String), String>,
-        livecpk: HashMap<String, String>,
-        game_addrs: OreGameAddrs,
         plugin_dir: Option<String>,
     }
 
@@ -1448,66 +1303,6 @@ pub mod test_support {
         }
     }
 
-    unsafe extern "C" fn mock_livecpk_resolve(
-        rel_path: *const u8,
-        rel_len: usize,
-        out_buf: *mut u8,
-        out_cap: usize,
-        out_written: *mut usize,
-    ) -> u8 {
-        if rel_path.is_null() || rel_len == 0 {
-            return 0;
-        }
-        // SAFETY: `rel_path[..rel_len]` is valid for this call.
-        let key = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(rel_path, rel_len) })
-            .into_owned();
-        with_mock(|m| {
-            let Some(val) = m.livecpk.get(&key) else {
-                return 0;
-            };
-            let bytes = val.as_bytes();
-            if !out_written.is_null() {
-                // SAFETY: caller-provided writable `out_written`.
-                unsafe { *out_written = bytes.len() };
-            }
-            if !out_buf.is_null() && bytes.len() <= out_cap {
-                // SAFETY: `out_buf` has at least `bytes.len()` bytes.
-                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, bytes.len()) };
-                1
-            } else {
-                0
-            }
-        })
-    }
-
-    unsafe extern "C" fn mock_livecpk_exists(rel_path: *const u8, rel_len: usize) -> u8 {
-        if rel_path.is_null() || rel_len == 0 {
-            return 0;
-        }
-        // SAFETY: `rel_path[..rel_len]` is valid for this call.
-        let key = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(rel_path, rel_len) })
-            .into_owned();
-        with_mock(|m| u8::from(m.livecpk.contains_key(&key)))
-    }
-
-    unsafe extern "C" fn mock_game_get_addrs(out: *mut OreGameAddrs) -> u8 {
-        if out.is_null() {
-            return 0;
-        }
-        // SAFETY: `out` points to a writable `OreGameAddrs`.
-        let reported = unsafe { (*out).struct_size } as usize;
-        if reported != 0 && reported < std::mem::size_of::<OreGameAddrs>() {
-            return 0;
-        }
-        with_mock(|m| {
-            let mut snap = m.game_addrs;
-            snap.struct_size = std::mem::size_of::<OreGameAddrs>() as u32;
-            // SAFETY: `out` is aligned and writable for `OreGameAddrs`.
-            unsafe { *out = snap };
-            1
-        })
-    }
-
     unsafe extern "C" fn mock_config_read_str(
         rel_ini_path: *const u8,
         rel_ini_len: usize,
@@ -1628,19 +1423,6 @@ pub mod test_support {
         pattern_scan_unique: mock_scan_unique,
     };
 
-    static MOCK_LIVECPK_EXT: OreLivecpkExtV1 = OreLivecpkExtV1 {
-        struct_size: std::mem::size_of::<OreLivecpkExtV1>() as u32,
-        _pad: 0,
-        resolve_override: mock_livecpk_resolve,
-        file_exists: mock_livecpk_exists,
-    };
-
-    static MOCK_GAME_EXT: OreGameExtV1 = OreGameExtV1 {
-        struct_size: std::mem::size_of::<OreGameExtV1>() as u32,
-        _pad: 0,
-        get_addrs: mock_game_get_addrs,
-    };
-
     unsafe extern "C" fn mock_config_get_plugin_dir(
         _addr_in_module: *const c_void,
         out_buf: *mut u8,
@@ -1690,16 +1472,6 @@ pub mod test_support {
             Some((
                 (&raw const MOCK_SCAN_EXT).cast(),
                 std::mem::size_of::<OreScanExtV1>(),
-            ))
-        } else if name == ORE_EXT_LIVECPK_V1.as_bytes() {
-            Some((
-                (&raw const MOCK_LIVECPK_EXT).cast(),
-                std::mem::size_of::<OreLivecpkExtV1>(),
-            ))
-        } else if name == ORE_EXT_GAME_V1.as_bytes() {
-            Some((
-                (&raw const MOCK_GAME_EXT).cast(),
-                std::mem::size_of::<OreGameExtV1>(),
             ))
         } else if name == ORE_EXT_CONFIG_V1.as_bytes() {
             Some((
@@ -1800,21 +1572,6 @@ pub mod test_support {
                     (rel_path.to_string(), section.to_string(), key.to_string()),
                     value.to_string(),
                 );
-            });
-        }
-
-        /// Register a mock LiveCPK override served via `"ore.livecpk.v1"`.
-        pub fn set_livecpk_override(&mut self, rel_path: &str, resolved_disk_path: &str) {
-            with_mock(|m| {
-                m.livecpk
-                    .insert(rel_path.to_string(), resolved_disk_path.to_string());
-            });
-        }
-
-        /// Set the snapshot returned by `"ore.game.v1"`.
-        pub fn set_game_addrs(&mut self, addrs: OreGameAddrs) {
-            with_mock(|m| {
-                m.game_addrs = addrs;
             });
         }
 
@@ -2087,9 +1844,6 @@ mod tests {
 
         assert_eq!(std::mem::size_of::<OreHooksExtV1>(), 56);
         assert_eq!(std::mem::size_of::<OreScanExtV1>(), 24);
-        assert_eq!(std::mem::size_of::<OreLivecpkExtV1>(), 24);
-        assert_eq!(std::mem::size_of::<OreGameAddrs>(), 64);
-        assert_eq!(std::mem::size_of::<OreGameExtV1>(), 16);
         assert_eq!(std::mem::size_of::<OreConfigExtV1>(), 40);
     }
 
@@ -2118,18 +1872,6 @@ mod tests {
         mock.set_ini("test.ini", "test", "enabled", "true");
         mock.set_ini("test.ini", "test", "limit", "42");
         mock.set_ini("test.ini", "test", "label", "hello");
-        mock.set_livecpk_override("common/test.bin", r"C:\PES2021\livecpk\mod\common\test.bin");
-        mock.set_game_addrs(OreGameAddrs {
-            struct_size: 0,
-            _pad: 0,
-            mi: 0xAAAA,
-            home_team_info: 0xBBBB,
-            away_team_info: 0xCCCC,
-            ksi: 0xDDDD,
-            uniparam_base: 0xEEEE,
-            uniparam_len: 0x1000,
-            epoch: 3,
-        });
 
         let host = mock.host_ref();
         assert_eq!(host.as_raw(), mock.as_ptr());
@@ -2180,19 +1922,6 @@ mod tests {
             cfg.read_ini_str("test.ini", "test", "label"),
             Some("hello".to_string())
         );
-
-        let cpk = g.livecpk_v1().expect("livecpk_v1");
-        assert!(cpk.file_exists("common/test.bin"));
-        assert!(!cpk.file_exists("common/missing.bin"));
-        assert_eq!(
-            cpk.resolve_override("common/test.bin"),
-            Some(r"C:\PES2021\livecpk\mod\common\test.bin".to_string())
-        );
-
-        let game = g.game_v1().expect("game_v1");
-        let addrs = game.get_addrs().expect("addrs");
-        assert_eq!(addrs.mi, 0xAAAA);
-        assert_eq!(addrs.epoch, 3);
 
         g.log_info("mock-log");
         assert_eq!(
